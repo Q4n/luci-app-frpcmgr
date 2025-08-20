@@ -1,0 +1,64 @@
+<%+header%>
+
+<h2>FRP Client Manager</h2>
+<p>管理 /etc/config/frpcmgr/ 下的配置文件</p>
+
+<!-- 新增配置表单 -->
+<form method="post" action="<%=url('admin/services/frpcmgr/add')%>" style="margin-bottom:10px;">
+    <input type="text" name="new_name" placeholder="新配置名 (仅字母数字、_ 或 -)" />
+    <input class="btn" type="submit" value="Add" />
+</form>
+
+<form method="post" action="<%=url('admin/services/frpcmgr/save')%>">
+    <table class="table">
+        <tr>
+            <th>名称 (name)</th>
+            <th>启动选项 (boot option)</th>
+            <th>配置文件 (config)</th>
+            <th>启用 (enable)</th>
+            <th>状态 (status)</th>
+            <th>操作 (Actions)</th>
+        </tr>
+        <% 
+        -- 遍历后台传来的配置数据 (controller 里塞到 luci.template.render 的 configs 表)
+        if configs then
+            for _, c in ipairs(configs) do
+        %>
+        <tr>
+            <!-- name 字段可编辑，name 属性仍为 name.<oldname> -->
+            <td><input type="text" name="name.<%=c.name%>" value="<%=c.name%>" /></td>
+            <td><input type="text" name="boot.<%=c.name%>" value="<%=c.boot or ''%>"/></td>
+            <td><textarea name="config.<%=c.name%>" rows="5" cols="40"><%=c.content or ''%></textarea></td>
+            <td><input type="checkbox" name="enable.<%=c.name%>" value="1" <% if c.enable then %>checked<% end %> /></td>
+            <td><%=c.status or 'unknown'%></td>
+            <td style="text-align:center; vertical-align:middle;">
+                <div style="display:inline-block; text-align:center;">
+                    <button class="btn cbi-button cbi-button-delete" type="submit"
+                        name="del_name" value="<%=c.name%>"
+                        formaction="<%=url('admin/services/frpcmgr/delete')%>"
+                        style="padding:4px 8px; font-size:12px; display:inline-block; margin-right:6px;"
+                        onclick="return confirm('确认删除配置 <%=c.name%> ?');">
+                        Delete
+                    </button>
+                    <a class="btn" href="<%=url('admin/services/frpcmgr/log')%>?name=<%=c.name%>" style="display:inline-block; padding:4px 8px; font-size:12px;">View Log</a>
+                </div>
+            </td>
+        </tr>
+        <% 
+            end
+        end 
+        %>
+    </table>
+
+    <div class="cbi-page-actions">
+        <input class="btn cbi-button cbi-button-apply" type="submit" value="保存配置" />
+        <!-- 新增：查看日志按钮 -->
+        <a class="btn" href="<%=url('admin/services/frpcmgr/log')%>">View Logs</a>
+        <!-- 新增：全局刷新 status 按钮 -->
+        <form method="get" action="<%=url('admin/services/frpcmgr/refresh')%>" style="display:inline;">
+            <input class="btn" type="submit" value="Refresh Status" />
+        </form>
+    </div>
+</form>
+
+<%+footer%>

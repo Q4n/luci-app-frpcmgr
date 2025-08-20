@@ -1,0 +1,192 @@
+#!/bin/sh /etc/rc.common
+# frpcmgr init script: start configured frpc instances on boot, stop all frpc on stop
+# Compatible with web UI which uses /tmp/frpcmgr-<name>.pid and /tmp/frpcmgr-<name>.log
+
+START=95
+STOP=15
+
+. /lib/functions.sh 2>/dev/null || true
+# rc.common will dispatch commands (start/stop/restart/enable/disable). Provide start/stop/restart functions and do NOT add a custom case "$1" dispatcher.
+
+find_ssd() {
+	# prefer absolute path if present
+	if [ -x /sbin/start-stop-daemon ]; then
+		echo /sbin/start-stop-daemon
+	elif [ -x /usr/sbin/start-stop-daemon ]; then
+		echo /usr/sbin/start-stop-daemon
+	elif command -v start-stop-daemon >/dev/null 2>&1; then
+		echo start-stop-daemon
+	else
+		# fallback
+		echo start-stop-daemon
+	fi
+}
+
+log() {
+	logger -t frpcmgr "$1"
+}
+
+_start_one() {
+	local name="$1"
+	local boot="$2"
+	local ssd="$3"
+	local pidfile="/tmp/frpcmgr-${name}.pid"
+	local logfile="/tmp/frpcmgr-${name}.log"
+
+	# ensure pidfile of other stale processes removed if not matching
+	if [ -f "$pidfile" ]; then
+		local pid="$(sed -n '1p' "$pidfile" 2>/dev/null || true)"
+		if [ -n "$pid" ] && echo "$pid" | grep -qE '^[0-9]+$'; then
+			if [ -r "/proc/$pid/cmdline" ]; then
+				local cmdline
+				cmdline="$(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null || true)"
+				case "$cmdline" in
+					*"$boot"*)
+						log "start_one: pidfile $pidfile points to matching pid $pid; skip start"
+						return 0
+						;;
+					*)
+						log "start_one: removing stale pidfile $pidfile (pid=$pid cmdline=$cmdline)"
+						rm -f "$pidfile"
+						;;
+				esac
+			else
+				log "start_one: removing unreadable/stale pidfile $pidfile (pid=$pid)"
+				rm -f "$pidfile"
+			fi
+		else
+			log "start_one: removing invalid pidfile $pidfile"
+			rm -f "$pidfile"
+		fi
+	fi
+
+	# build actual command to run
+	if [ -z "$boot" ]; then
+		boot="/usr/bin/frpc -c /etc/config/frpcmgr/config-${name}.ini"
+	fi
+
+	# Use /bin/sh -c "exec <boot> >> logfile 2>&1" as start-stop-daemon executable target
+	local inner_cmd="exec ${boot} >> ${logfile} 2>&1"
+
+	# start via start-stop-daemon (BusyBox-compatible options)
+	# -S start, -b background, -x executable, -m create pidfile, -p pidfile
+	# execute /bin/sh -c 'exec ...' so child stdout/stderr go to logfile
+	if [ -n "$ssd" ]; then
+		$ssd -S -b -x /bin/sh -m -p "$pidfile" -- -c "$inner_cmd" 2>/tmp/frpcmgr-start-"$name".log || {
+			log "start_one: start-stop-daemon returned non-zero for $name (see /tmp/frpcmgr-start-$name.log)"
+		}
+	else
+		# fallback to nohup if no start-stop-daemon found
+		/bin/sh -c "nohup ${boot} >> ${logfile} 2>&1 & echo \$! > ${pidfile}" >/dev/null 2>&1
+	fi
+
+	# small delay to allow pidfile creation
+	sleep 1
+
+	if [ -f "$pidfile" ]; then
+		log "start_one: started $name, pidfile=$pidfile"
+	else
+		log "start_one: failed to create pidfile for $name (check /tmp/frpcmgr-start-$name.log and $logfile)"
+	fi
+}
+
+start() {
+	local ssd
+	ssd="$(find_ssd)"
+	log "start called, using start-stop-daemon: $ssd"
+
+	local ini="/etc/config/frpcmgr/frpcmgr.ini"
+	if [ ! -f "$ini" ]; then
+		log "start: ini file not found: $ini"
+		return 0
+	fi
+
+	local current=""
+	local enable=""
+	local boot=""
+	# read ini file and for each section start if enable=1
+	while IFS= read -r line || [ -n "$line" ]; do
+		# trim
+		trimmed="$(echo "$line" | sed 's/^[ \t]*//;s/[ \t]*$//')"
+		case "$trimmed" in
+			\[*\])
+				# process previous section
+				if [ -n "$current" ]; then
+					if [ "$enable" = "1" ]; then
+						_start_one "$current" "$boot" "$ssd"
+					else
+						log "start: skipping $current (enable=$enable)"
+					fi
+				fi
+				# new section
+				current="$(echo "$trimmed" | sed 's/^\[\(.*\)\]$/\1/')"
+				enable=""
+				boot=""
+				;;
+			*=*)
+				key="$(echo "$trimmed" | cut -d= -f1 | sed 's/[ \t]*$//')"
+				val="$(echo "$trimmed" | cut -d= -f2- | sed 's/^[ \t]*//;s/[ \t]*$//')"
+				case "$key" in
+					enable) enable="$val" ;;
+					boot) boot="$val" ;;
+				esac
+				;;
+			*)
+				# ignore
+				;;
+		esac
+	done < "$ini"
+
+	# process last section
+	if [ -n "$current" ]; then
+		if [ "$enable" = "1" ]; then
+			_start_one "$current" "$boot" "$ssd"
+		else
+			log "start: skipping $current (enable=$enable)"
+		fi
+	fi
+}
+
+_stop_all_frpc() {
+	# Attempt graceful termination of any frpc processes, then force kill if needed.
+	# Match common executable path /usr/bin/frpc (webui uses that). Use pgrep -f to find.
+	if command -v pgrep >/dev/null 2>&1; then
+		pids="$(pgrep -f /usr/bin/frpc || true)"
+	else
+		# fallback using ps/grep
+		pids="$(ps w 2>/dev/null | grep -F '/usr/bin/frpc' | grep -v grep | awk '{print $1}' || true)"
+	fi
+
+	if [ -n "$pids" ]; then
+		log "stop: terminating frpc pids: $pids"
+		for pid in $pids; do
+			kill "$pid" 2>/dev/null || true
+		done
+		# wait a bit
+		sleep 1
+		# force kill remaining
+		for pid in $pids; do
+			if kill -0 "$pid" >/dev/null 2>&1; then
+				kill -9 "$pid" 2>/dev/null || true
+			fi
+		done
+	else
+		log "stop: no frpc processes found"
+	fi
+
+	# remove all per-instance pidfiles under /tmp
+	rm -f /tmp/frpcmgr-*.pid 2>/dev/null || true
+}
+
+stop() {
+	log "stop called: killing all frpc processes"
+	_stop_all_frpc
+	# optional: remove start-stop-daemon created tmp logs? keep per-instance logs for debugging
+}
+
+restart() {
+	stop
+	# small pause to allow processes to terminate
+	sleep 1
+	start
+}

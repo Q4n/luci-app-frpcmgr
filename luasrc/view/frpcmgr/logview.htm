@@ -1,0 +1,42 @@
+<%+header%>
+
+<h2>FRPC Manager - Log View</h2>
+<% if name and name ~= '' then %>
+    <p>/tmp/frpcmgr-<%=name%>.log</p>
+<% else %>
+    <p>/tmp/frpcmgr-debug.log</p>
+<% end %>
+
+<!-- 切换日志开关（仅当未指定 name 时显示） -->
+<% if not name or name == '' then %>
+<form method="post" action="<%= url('admin/services/frpcmgr/log') %>">
+    <input type="hidden" name="set_log" value="1" />
+    <label>
+        <input type="radio" name="enable_log" value="1" <% if enabled then %>checked<% end %> /> Enabled
+    </label>
+    &nbsp;
+    <label>
+        <input type="radio" name="enable_log" value="0" <% if not enabled then %>checked<% end %> /> Disabled
+    </label>
+    <input class="btn" type="submit" value="Set" />
+    <a class="btn" href="<%= url('admin/services/frpcmgr') %>">Back</a>
+</form>
+<% else %>
+    <a class="btn" href="<%= url('admin/services/frpcmgr') %>">Back</a>
+<% end %>
+
+<!-- Clear Log：若查看单个配置则带上 clear_name -->
+<form method="post" action="<%= url('admin/services/frpcmgr/clear') %>" onsubmit="return confirm('Clear log?');">
+    <div style="margin-top:8px; margin-bottom:8px;">
+        <% if name and name ~= '' then %>
+            <input type="hidden" name="clear_name" value="<%=name%>" />
+        <% end %>
+        <input class="btn" type="submit" value="Clear Log" />
+    </div>
+</form>
+
+<pre style="white-space:pre-wrap; background:#f7f7f7; padding:10px; border:1px solid #ddd;">
+<% if log and log ~= '' then %><%= log %><% else %>No log available<% end %>
+</pre>
+
+<%+footer%>
