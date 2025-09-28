@@ -2,7 +2,7 @@
 # frpcmgr init script: start configured frpc instances on boot, stop all frpc on stop
 # Compatible with web UI which uses /tmp/frpcmgr-<name>.pid and /tmp/frpcmgr-<name>.log
 
-START=95
+START=99
 STOP=15
 
 . /lib/functions.sh 2>/dev/null || true
